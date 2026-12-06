@@ -58,7 +58,10 @@ OVERLAY_HTML = """<!doctype html>
     const m = JSON.parse(e.data);
     if (!m) { card.classList.remove('show'); return; }
     // textContent (not innerHTML) so message text can never inject HTML
-    document.getElementById('name').textContent = m.author;
+    const nameEl = document.getElementById('name');
+    nameEl.textContent = m.author;
+    // #000000 means "no role color" in Discord, so keep the default blue
+    nameEl.style.color = (m.color && m.color !== '#000000') ? m.color : '';
     document.getElementById('text').textContent = m.content;
     document.getElementById('avatar').src = m.avatar || '';
     const img = document.getElementById('img');
@@ -126,12 +129,14 @@ class StageBot(discord.Client):
             for gid in GUILD_ID:
                 guild = discord.Object(id=gid)
                 self.tree.copy_global_to(guild=guild)
-                synced = await self.tree.sync(guild=guild)
-                await self.tree.sync(guild=guild)
-        
+                try:
+                    synced = await self.tree.sync(guild=guild)
+                    print(f"Synced to {gid}:", [c.name for c in synced])
+                except discord.HTTPException as e:
+                    print(f"COMMAND SYNC FAILED for {gid}:", e)
         else:
-            await self.tree.sync()
-        print("Synced commands:", [c.name for c in synced])
+            synced = await self.tree.sync()
+            print("Synced globally:", [c.name for c in synced])
  
  
 bot = StageBot()
@@ -151,22 +156,29 @@ async def schedule_auto_clear() -> None:
 @bot.tree.context_menu(name="Show on stream")
 @app_commands.default_permissions(manage_messages=True)  # server admins can change who sees this
 async def show_on_stream(interaction: discord.Interaction, message: discord.Message):
-    image = next(
-        (a.url for a in message.attachments
-         if a.content_type and a.content_type.startswith("image/")),
-        None,
-    )
-    msg = re.sub(r"<.*?>", "", message.clean_content)
-    color = str(message.author.color)
-    await broadcast({
-        "author": message.author.display_name,
-        "avatar": message.author.display_avatar.url,
-        "content": msg,
-        "image": image,
-        "color": color,
-    })
-    await schedule_auto_clear()
-    await interaction.response.send_message("Showing on stream.", ephemeral=True)
+    # Acknowledge right away: Discord gives only 3 seconds to respond
+    await interaction.response.defer(ephemeral=True)
+    try:
+        image = next(
+            (a.url for a in message.attachments
+             if a.content_type and a.content_type.startswith("image/")),
+            None,
+        )
+        msg = re.sub(r"<.*?>", "", message.clean_content)
+        # Only guild Members have .color; webhooks / users who left don't
+        color = str(getattr(message.author, "color", "")) or ""
+        await broadcast({
+            "author": message.author.display_name,
+            "avatar": message.author.display_avatar.url,
+            "content": msg,
+            "image": image,
+            "color": color,
+        })
+        await schedule_auto_clear()
+        await interaction.followup.send("Showing on stream.", ephemeral=True)
+    except Exception as e:
+        print("show_on_stream failed:", repr(e))
+        await interaction.followup.send(f"Something went wrong: {e}", ephemeral=True)
  
  
 @bot.tree.command(name="clearstream", description="Remove the message from the stream overlay")
